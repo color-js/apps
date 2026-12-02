@@ -15,6 +15,23 @@
 	<div class="swatches">
 		<button v-for="(value, name) in swatches" :key="name" :style="{ '--swatch': value }" :title="name" @click="pickSwatch(value)"></button>
 	</div>
+	<fieldset id="stops">
+		<legend>Stops</legend>
+		<div class="stops-header">
+			<label>
+				Number of stops
+				<input type="number" :min="MIN_STOPS" :max="MAX_STOPS" step="1" :value="stops.length" @input="setStopCount($event.target.valueAsNumber)">
+			</label>
+			<button type="button" :disabled="isDefaultStops" @click="resetStops">Reset</button>
+		</div>
+		<ol class="stop-list" aria-label="Lightness of each stop">
+			<li v-for="(l, i) in stops" :key="i">
+				<label :for="'stop_' + i">{{ levels[i] }}</label>
+				<input type="range" :id="'stop_' + i" min="0" max="1" step="0.01" :value="l" @input="setStopL(i, $event.target.valueAsNumber)">
+				<input type="number" min="0" max="1" step="0.01" :value="l" @change="setStopL(i, $event.target.valueAsNumber)" :aria-label="'L of stop ' + levels[i]">
+			</li>
+		</ol>
+	</fieldset>
 	</section>
 	<section id="scales">
 		<h2>Generated color scales</h2>

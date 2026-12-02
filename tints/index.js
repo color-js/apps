@@ -16,17 +16,77 @@ const swatches = {
 	gray: "oklch(54% 0.04 250)",
 };
 
-const L = {
-	90: 0.97,
-	80: 0.88,
-	70: 0.76,
-	60: 0.66,
-	50: 0.56,
-	40: 0.47,
-	30: 0.38,
-	20: 0.3,
-	10: 0.2,
-};
+// Default target lightness (OKLCh L, 0–1) of each stop, darkest to lightest.
+// Both the number of stops and each stop's L can be customized in the UI or via ?l=…
+const DEFAULT_STOPS = [0.2, 0.3, 0.38, 0.47, 0.56, 0.66, 0.76, 0.88, 0.97];
+const MIN_STOPS = 2;
+const MAX_STOPS = 20;
+
+function clamp (min, n, max) {
+	return Math.min(Math.max(n, min), max);
+}
+
+/**
+ * Resample a list of L values to `count` stops, preserving the shape of the curve
+ * (linear interpolation between the existing stops).
+ * @param {number[]} stops
+ * @param {number} count
+ * @returns {number[]}
+ */
+function resample (stops, count) {
+	if (stops.length === 1) {
+		return Array(count).fill(stops[0]);
+	}
+
+	return Array.from({ length: count }, (_, i) => {
+		let pos = i / (count - 1) * (stops.length - 1);
+		let lo = Math.floor(pos);
+		let hi = Math.min(lo + 1, stops.length - 1);
+		let l = stops[lo] + (stops[hi] - stops[lo]) * (pos - lo);
+		return Math.round(l * 1000) / 1000;
+	});
+}
+
+/**
+ * Parse the ?l= URL param: comma-separated L values (0–1), darkest to lightest.
+ * @param {string | null} value
+ * @returns {number[] | null} `null` if absent or invalid
+ */
+function parseStops (value) {
+	let stops = value?.split(",").map(l => Number(l.trim() || NaN));
+	let valid = stops?.length >= MIN_STOPS && stops.length <= MAX_STOPS && stops.every(l => l >= 0 && l <= 1);
+	return valid ? stops : null;
+}
+
+/**
+ * CSS variables for a scale: one `--color-{level}` per stop, plus aliases by role
+ * that the callout uses, so that it works for any number of stops.
+ * @param {Record<string, import("colorjs.io").default>} tints Keyed by level, darkest first
+ */
+function getCssVars (tints) {
+	let cssVars = {};
+	let colors = Object.values(tints).map(color => color.display());
+
+	for (let [i, level] of Object.keys(tints).entries()) {
+		cssVars["--color-" + level] = colors[i];
+	}
+
+	let last = colors.length - 1;
+	let roles = {
+		darkest: 0,
+		darker: Math.min(1, last),
+		"mid-dark": Math.round(last * 3 / 8),
+		"mid-light": Math.round(last * 5 / 8),
+		lighter: Math.max(last - 1, 0),
+		lightest: last,
+	};
+
+	for (let role in roles) {
+		cssVars["--color-" + role] = colors[roles[role]];
+	}
+
+	return cssVars;
+}
 
 function progress(n, min, max) {
 	return (n - min) / (max - min);
@@ -35,9 +95,9 @@ function progress(n, min, max) {
 /** Returns a version of `fn` that delays running until `delay` ms have passed without another call. */
 function debounce(fn, delay) {
 	let timer;
-	return (...args) => {
+	return function (...args) {
 		clearTimeout(timer);
-		timer = setTimeout(() => fn(...args), delay);
+		timer = setTimeout(() => fn.apply(this, args), delay);
 	};
 }
 
@@ -55,25 +115,25 @@ function getParams (scale) {
 }
 
 /**
- * Scale definitions. `getColor(level, color)` receives a clone of the base color converted
- * to the scale's `space` (default: oklch), so coordinate-based operations like set("l")
- * operate in that space regardless of the space the picker produced the color in.
+ * Scale definitions. `getColor(targetL, color)` receives the L the tint should have and a clone
+ * of the base color converted to the scale's `space` (default: oklch), so coordinate-based
+ * operations like set("l") operate in that space regardless of the space the picker produced
+ * the color in.
  */
 const scaleDefs = {
 	raw: {
 		name: "Raw",
-		getColor: (level, color) => color.set("l", L[level]),
+		getColor: (targetL, color) => color.set("l", targetL),
 	},
 	clipped: {
 		name: "Clipped (P3)",
-		getColor: (level, color) => scaleDefs.raw.getColor(level, color).toGamut({ space: "p3", method: "clip" }),
+		getColor: (targetL, color) => scaleDefs.raw.getColor(targetL, color).toGamut({ space: "p3", method: "clip" }),
 	},
 	mapped: {
 		name: "Gamut mapped (sRGB)",
-		getColor: (level, color) => {
+		getColor: (targetL, color) => {
 			let l = color.get("l");
-			let targetL = L[level];
-			color.set("l", L[level]);
+			color.set("l", targetL);
 			if (targetL <= l + 0.01 && targetL >= l - 0.01) {
 				return color;
 			}
@@ -83,10 +143,9 @@ const scaleDefs = {
 	},
 	mapped_p3: {
 		name: "Gamut mapped (P3)",
-		getColor: (level, color) => {
+		getColor: (targetL, color) => {
 			let l = color.get("l");
-			let targetL = L[level];
-			color.set("l", L[level]);
+			color.set("l", targetL);
 			if (targetL <= l + 0.01 && targetL >= l - 0.01) {
 				return color;
 			}
@@ -99,13 +158,12 @@ const scaleDefs = {
 		// Chroma in oklch-p3 is relative to the P3 gamut, so keeping it while changing L
 		// keeps every tint in gamut.
 		space: "oklch-p3",
-		getColor: (level, color) => color.set("l", L[level]),
+		getColor: (targetL, color) => color.set("l", targetL),
 	},
 	pow: {
 		name: "Power curve",
-		getColor (level, color) {
+		getColor (targetL, color) {
 			let l = color.get("l");
-			let targetL = L[level];
 			color.set("l", targetL);
 			let x = Math.max(progress(targetL, l, 0), progress(targetL, l, 1));
 			let exp = l < targetL ? this.exp_lighter : this.exp_darker;
@@ -117,9 +175,8 @@ const scaleDefs = {
 	},
 	colormix: {
 		name: "color-mix()",
-		getColor: (level, color) => {
+		getColor: (targetL, color) => {
 			let l = color.get("l");
-			let targetL = L[level];
 			let mixWith = targetL > l ? "white" : "black";
 			let extremeL = targetL > l ? 1 : 0;
 			let mixAmount = (targetL - l) / (extremeL - l);
@@ -135,6 +192,9 @@ const params = new URLSearchParams(location.search);
 // Set the base color via ?color=… (e.g. ?color=oklch(70% 0.16 205)), falling back
 // to the picker's default when absent. Any CSS color the picker understands works.
 const initialColor = params.get("color") || "oklch(70% 0.16 205)";
+
+// Customize the stops via ?l=0.2,0.5,0.9 (L of each stop, darkest to lightest).
+const initialStops = parseStops(params.get("l")) ?? DEFAULT_STOPS;
 
 // Restrict the visible scales via ?scales=id1,id2 (e.g. for demos or sharing).
 // Unknown ids are ignored; the URL order also defines display order.
@@ -184,6 +244,10 @@ globalThis.app = createApp({
 				]),
 			),
 			initialColor,
+			// Target L (0–1) of each stop, darkest to lightest
+			stops: [...initialStops],
+			MIN_STOPS,
+			MAX_STOPS,
 			color: null,
 			darkMode: false,
 			// Maps each selected scale id to its weight (0–100). Weights always sum to 100.
@@ -195,6 +259,19 @@ globalThis.app = createApp({
 	},
 
 	computed: {
+		/**
+		 * The name of each stop, evenly spread over 0–100 (e.g. 10, 20, …, 90 for 9 stops).
+		 * Parallel to `stops`.
+		 */
+		levels () {
+			let n = this.stops.length;
+			return this.stops.map((_, i) => Math.round(100 * (i + 1) / (n + 1)));
+		},
+
+		isDefaultStops () {
+			return this.stops.join() === DEFAULT_STOPS.join();
+		},
+
 		scaleEntries () {
 			if (!this.color) {
 				return [];
@@ -202,17 +279,15 @@ globalThis.app = createApp({
 
 			return Object.entries(scales).map(([id, scale]) => {
 				let tints = {};
-				let cssVars = {};
 				let base = this.color.to(scale.space ?? DEFAULT_SPACE);
 
 				// Run getColor with this scale's live param values as `this`, so a param-driven
 				// scale can read them as `this.paramName`. Param-free scales ignore `this`.
-				for (let level in L) {
-					tints[level] = scale.getColor.call(this.paramValues[id], level, base.clone());
-					cssVars["--color-" + level] = tints[level].display();
+				for (let [i, level] of this.levels.entries()) {
+					tints[level] = scale.getColor.call(this.paramValues[id], this.stops[i], base.clone());
 				}
 
-				return { id, name: scale.name, tints, cssVars };
+				return { id, name: scale.name, tints, cssVars: getCssVars(tints) };
 			});
 		},
 
@@ -247,9 +322,8 @@ globalThis.app = createApp({
 			let contributors = this.selectedScales.filter(s => nw[s.id] > 0);
 
 			let tints = {};
-			let cssVars = {};
 
-			for (let level in L) {
+			for (let level of this.levels) {
 				let result = null;
 				let totalWeight = 0;
 
@@ -267,7 +341,6 @@ globalThis.app = createApp({
 				}
 
 				tints[level] = result;
-				cssVars["--color-" + level] = result.display();
 			}
 
 			let isEqual = new Set(this.selectedScales.map(s => nw[s.id])).size === 1;
@@ -275,7 +348,7 @@ globalThis.app = createApp({
 				? this.selectedScales.map(s => s.name).join(" + ")
 				: this.selectedScales.map(s => `${nw[s.id]}% ${s.name}`).join(" + ");
 
-			return { id: "combo", name, tints, cssVars, isCombo: true };
+			return { id: "combo", name, tints, cssVars: getCssVars(tints), isCombo: true };
 		},
 
 		/** All scale entries (individual + combo) for a single v-for loop. */
@@ -295,6 +368,28 @@ globalThis.app = createApp({
 		// Apply a preset swatch by setting the picker's color; it then emits colorchange.
 		pickSwatch (value) {
 			this.$refs.input.color = value;
+		},
+
+		/** Change the number of stops, resampling the current L values to keep the curve's shape. */
+		setStopCount (count) {
+			if (!Number.isInteger(count)) {
+				// Empty or mid-edit input
+				return;
+			}
+
+			this.stops = resample(this.stops, clamp(MIN_STOPS, count, MAX_STOPS));
+		},
+
+		setStopL (index, l) {
+			if (Number.isNaN(l)) {
+				return;
+			}
+
+			this.stops[index] = clamp(0, l, 1);
+		},
+
+		resetStops () {
+			this.stops = [...DEFAULT_STOPS];
 		},
 
 		toggleScale (id) {
@@ -330,6 +425,23 @@ globalThis.app = createApp({
 	},
 
 	watch: {
+		// Reflect custom stops in the URL (?l=…), dropping the param when they match the defaults.
+		stops: {
+			deep: true,
+			handler: debounce(function () {
+				let params = new URLSearchParams(location.search);
+
+				if (this.isDefaultStops) {
+					params.delete("l");
+				}
+				else {
+					params.set("l", this.stops.join(","));
+				}
+
+				history.replaceState(null, "", "?" + params);
+			}, 300),
+		},
+
 		darkMode (value) {
 			document.documentElement.style.colorScheme = value ? "dark" : "";
 		},
