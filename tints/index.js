@@ -23,6 +23,16 @@ const DEFAULT_STOPS = [0.2, 0.3, 0.38, 0.47, 0.56, 0.66, 0.76, 0.88, 0.97];
 const MIN_STOPS = 2;
 const MAX_STOPS = 20;
 
+// Which stop the callout uses for what, in light and dark mode.
+// Stored as a position along the scale, from 0 (darkest stop) to 1 (lightest stop),
+// so that it survives changing the number of stops or flipping their direction.
+const DEFAULT_USAGE = {
+	background: { light: 1, dark: 0 },
+	border: { light: 7 / 8, dark: 1 / 8 },
+	text: { light: 0, dark: 1 },
+	heading: { light: 3 / 8, dark: 5 / 8 },
+};
+
 function clamp (min, n, max) {
 	return Math.min(Math.max(n, min), max);
 }
@@ -103,12 +113,12 @@ function parseStops (value) {
 }
 
 /**
- * CSS variables for a scale: one `--color-{level}` per stop, plus aliases by role
- * that the callout uses, so that it works for any number of stops.
+ * CSS variables for a scale: one `--color-{level}` per stop, plus one per role
+ * (`--color-{role}` and `--color-{role}-dark`) for the stops the callout uses.
  * @param {Record<string, import("colorjs.io").default>} tints Keyed by level
- * @param {boolean} lightestFirst Whether the tints go from light to dark
+ * @param {Record<string, {light: number, dark: number}>} usage Index of the stop each role uses, per color scheme
  */
-function getCssVars (tints, lightestFirst) {
+function getCssVars (tints, usage) {
 	let cssVars = {};
 	let colors = Object.values(tints).map(color => color.display());
 
@@ -116,22 +126,9 @@ function getCssVars (tints, lightestFirst) {
 		cssVars["--color-" + level] = colors[i];
 	}
 
-	if (lightestFirst) {
-		colors.reverse();
-	}
-
-	let last = colors.length - 1;
-	let roles = {
-		darkest: 0,
-		darker: Math.min(1, last),
-		"mid-dark": Math.round(last * 3 / 8),
-		"mid-light": Math.round(last * 5 / 8),
-		lighter: Math.max(last - 1, 0),
-		lightest: last,
-	};
-
-	for (let role in roles) {
-		cssVars["--color-" + role] = colors[roles[role]];
+	for (let role in usage) {
+		cssVars[`--color-${role}`] = colors[usage[role].light];
+		cssVars[`--color-${role}-dark`] = colors[usage[role].dark];
 	}
 
 	return cssVars;
@@ -300,6 +297,7 @@ globalThis.app = createApp({
 			increasing: initialStops[0] > initialStops.at(-1) ? "darker" : "lighter",
 			MIN_STOPS,
 			MAX_STOPS,
+			usage: structuredClone(DEFAULT_USAGE),
 			color: null,
 			darkMode: false,
 			// Maps each selected scale id to its weight (0–100). Weights always sum to 100.
@@ -329,6 +327,35 @@ globalThis.app = createApp({
 			return this.stops.join() === this.defaultStops.join();
 		},
 
+		/** Whether the stops between the first and last are evenly spaced. */
+		isEvenlyDistributed () {
+			let even = resample([this.stops[0], this.stops.at(-1)], this.stops.length);
+			// Allow for rounding
+			return this.stops.every((l, i) => Math.abs(l - even[i]) < 0.002);
+		},
+
+		/**
+		 * The index of the stop each role uses, as `{ role: { light, dark } }`.
+		 */
+		usageStops () {
+			let last = this.stops.length - 1;
+			let darker = this.increasing === "darker";
+			let toIndex = position => {
+				// Round halves towards the middle of the scale, so that roles near
+				// the ends (e.g. border vs background) don't end up on the same stop
+				let x = position * last;
+				let index = x < last / 2 ? Math.floor(x + 0.5) : Math.ceil(x - 0.5);
+				return darker ? last - index : index;
+			};
+
+			return Object.fromEntries(
+				Object.entries(this.usage).map(([role, { light, dark }]) => [
+					role,
+					{ light: toIndex(light), dark: toIndex(dark) },
+				]),
+			);
+		},
+
 		/**
 		 * The L of the stops right before and after each stop, shown as ticks on its slider.
 		 * Parallel to `stops`.
@@ -352,7 +379,7 @@ globalThis.app = createApp({
 					tints[level] = scale.getColor.call(this.paramValues[id], this.stops[i], base.clone());
 				}
 
-				return { id, name: scale.name, tints, cssVars: getCssVars(tints, this.increasing === "darker") };
+				return { id, name: scale.name, tints, cssVars: getCssVars(tints, this.usageStops) };
 			});
 		},
 
@@ -413,7 +440,7 @@ globalThis.app = createApp({
 				? this.selectedScales.map(s => s.name).join(" + ")
 				: this.selectedScales.map(s => `${nw[s.id]}% ${s.name}`).join(" + ");
 
-			return { id: "combo", name, tints, cssVars: getCssVars(tints, this.increasing === "darker"), isCombo: true };
+			return { id: "combo", name, tints, cssVars: getCssVars(tints, this.usageStops), isCombo: true };
 		},
 
 		/** All scale entries (individual + combo) for a single v-for loop. */
@@ -478,6 +505,23 @@ globalThis.app = createApp({
 		/** The slider was released (or a value was committed) */
 		endDrag () {
 			dragStart = null;
+		},
+
+		/** Space the stops between the first and last evenly. */
+		distributeStops () {
+			dragStart = null;
+			this.stops = resample([this.stops[0], this.stops.at(-1)], this.stops.length);
+		},
+
+		/**
+		 * Use a different stop for a role.
+		 * @param {string} role
+		 * @param {"light" | "dark"} scheme
+		 * @param {number} index Index of the stop
+		 */
+		setUsage (role, scheme, index) {
+			let position = index / (this.stops.length - 1);
+			this.usage[role][scheme] = this.increasing === "darker" ? 1 - position : position;
 		},
 
 		resetStops () {

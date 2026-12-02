@@ -22,7 +22,10 @@
 				Number of stops
 				<input type="number" :min="MIN_STOPS" :max="MAX_STOPS" step="1" :value="stops.length" @input="setStopCount($event.target.valueAsNumber)">
 			</label>
-			<button type="button" :disabled="isDefaultStops" @click="resetStops">Reset</button>
+			<span class="buttons">
+				<button type="button" :disabled="isEvenlyDistributed" @click="distributeStops" title="Space the stops between the first and last evenly">Distribute evenly</button>
+				<button type="button" :disabled="isDefaultStops" @click="resetStops">Reset</button>
+			</span>
 		</div>
 		<label>
 			Increasing →
@@ -41,6 +44,28 @@
 				<input type="number" min="0" max="1" step="0.01" :value="l" @change="setStopL(i, $event.target); endDrag()" :aria-label="'L of stop ' + levels[i]">
 			</li>
 		</ol>
+	</fieldset>
+	<fieldset id="usage">
+		<legend>Usage</legend>
+		<table>
+			<thead>
+				<tr>
+					<td></td>
+					<th scope="col">Light</th>
+					<th scope="col">Dark</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr v-for="(used, role) in usageStops" :key="role">
+					<th scope="row">{{ role }}</th>
+					<td v-for="(index, scheme) in used" :key="scheme">
+						<select :value="index" @change="setUsage(role, scheme, Number($event.target.value))" :aria-label="role + ' (' + scheme + ' mode)'">
+							<option v-for="(level, i) in levels" :value="i">{{ level }}</option>
+						</select>
+					</td>
+				</tr>
+			</tbody>
+		</table>
 	</fieldset>
 	</section>
 	<section id="scales">
