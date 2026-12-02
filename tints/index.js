@@ -277,6 +277,15 @@ const initialUsage = Object.fromEntries(Object.keys(USAGE_L).map(role => [
 	})),
 ]));
 
+// Which gamut badges to show on the tints, via ?badges=none or ?badges=beyond-p3
+const GAMUT_BADGES = {
+	none: "None",
+	p3: "≥ P3",
+	"beyond-p3": "> P3",
+};
+const DEFAULT_GAMUT_BADGES = "p3";
+const initialGamutBadges = params.get("badges") in GAMUT_BADGES ? params.get("badges") : DEFAULT_GAMUT_BADGES;
+
 // Restrict the visible scales via ?scales=id1,id2 (e.g. for demos or sharing).
 // Unknown ids are ignored; the URL order also defines display order.
 let only = params.get("scales");
@@ -336,6 +345,8 @@ globalThis.app = createApp({
 			usage: initialUsage,
 			color: null,
 			darkMode: false,
+			GAMUT_BADGES,
+			gamutBadges: initialGamutBadges,
 			// Maps each selected scale id to its weight (0–100). Weights always sum to 100.
 			// Defaults are dropped if their scale is hidden by the ?scales= URL param.
 			selected: Object.fromEntries(
@@ -372,6 +383,11 @@ globalThis.app = createApp({
 				role,
 				{ light: closestStop(this.stops, light), dark: closestStop(this.stops, dark) },
 			]));
+		},
+
+		/** Whether no stops have been explicitly picked for any role. */
+		isDefaultUsage () {
+			return Object.values(this.usage).every(({ light, dark }) => light === null && dark === null);
 		},
 
 		/** Index of the stop each role actually uses: the one picked for it, if any, otherwise the default. */
@@ -542,6 +558,8 @@ globalThis.app = createApp({
 				}
 			}
 
+			set("badges", this.gamutBadges === DEFAULT_GAMUT_BADGES ? null : this.gamutBadges);
+
 			// Using replaceState so that e.g. dragging the picker doesn't spam history
 			history.replaceState(null, "", "?" + params);
 		}, 300),
@@ -589,10 +607,15 @@ globalThis.app = createApp({
 		 * Pick the stop to use for a role.
 		 * @param {string} role
 		 * @param {"light" | "dark"} scheme
-		 * @param {string} value Index of the stop, or empty string to go back to the default
+		 * @param {number} index Index of the stop
 		 */
-		setUsage (role, scheme, value) {
-			this.usage[role][scheme] = value === "" ? null : Number(value);
+		setUsage (role, scheme, index) {
+			this.usage[role][scheme] = index;
+		},
+
+		/** Go back to using the closest stop to each role's default L. */
+		resetUsage () {
+			this.mapUsage(() => null);
 		},
 
 		resetStops () {
@@ -647,6 +670,10 @@ globalThis.app = createApp({
 		},
 
 		color () {
+			this.updateURL();
+		},
+
+		gamutBadges () {
 			this.updateURL();
 		},
 

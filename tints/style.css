@@ -40,6 +40,24 @@ body {
 
 
 
+.settings {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 0.4em 1em;
+	margin-block-end: 0.5em;
+}
+
+/* Gamut badges are already hidden for colors within sRGB */
+[data-gamut-badges="none"] color-scale::part(gamut) {
+	display: none;
+}
+
+[data-gamut-badges="beyond-p3"] color-scale::part(gamut) {
+	/* --gamut-level is 0 for sRGB, 1 for P3, and higher for anything beyond that */
+	opacity: clamp(0, var(--gamut-level) - 1, 1);
+}
+
 .swatches {
 	display: flex;
 	flex-wrap: wrap;
@@ -87,6 +105,11 @@ body {
 
 	select {
 		font: inherit;
+
+		/* Not explicitly picked, just the closest stop to the default L */
+		&.auto:not(:focus, :hover) {
+			opacity: 0.5;
+		}
 	}
 }
 
