@@ -80,6 +80,16 @@ body {
 	margin-block: 1em;
 	border: 1px solid light-dark(hsl(0 0% 0% / 0.2), hsl(0 0% 100% / 0.3));
 	border-radius: 0.25em;
+	padding: 0.4em 0.8em;
+
+	summary {
+		font-weight: bold;
+		cursor: pointer;
+	}
+
+	&[open] summary {
+		margin-block-end: 0.6em;
+	}
 
 	input[type="number"] {
 		inline-size: 4.5em;
@@ -148,6 +158,12 @@ body {
 	label {
 		text-align: end;
 		color: GrayText;
+	}
+
+	/* Stops set by hand, which stay put when other stops move */
+	.touched label {
+		color: inherit;
+		font-weight: bold;
 	}
 
 	input[type="range"] {

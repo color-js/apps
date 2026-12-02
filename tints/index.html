@@ -23,8 +23,8 @@
 	<div class="swatches">
 		<button v-for="(value, name) in swatches" :key="name" :style="{ '--swatch': value }" :title="name" @click="pickSwatch(value)"></button>
 	</div>
-	<fieldset id="stops">
-		<legend>Stops</legend>
+	<details id="stops" :open="open.stops" @toggle="setOpen('stops', $event.target.open)">
+		<summary>Stops</summary>
 		<div class="stops-header">
 			<label>
 				Number of stops
@@ -43,7 +43,7 @@
 			</select>
 		</label>
 		<ol class="stop-list" aria-label="Lightness of each stop">
-			<li v-for="(l, i) in stops" :key="i">
+			<li v-for="(l, i) in stops" :key="i" :class="{ touched: touched[i] }">
 				<label :for="'stop_' + i">{{ levels[i] }}</label>
 				<input type="range" :id="'stop_' + i" :list="'stop_ticks_' + i" min="0" max="1" step="0.01" :value="l" @input="setStopL(i, $event.target)" @change="endDrag">
 				<datalist :id="'stop_ticks_' + i">
@@ -52,9 +52,9 @@
 				<input type="number" min="0" max="1" step="0.01" :value="l" @change="setStopL(i, $event.target); endDrag()" :aria-label="'L of stop ' + levels[i]">
 			</li>
 		</ol>
-	</fieldset>
-	<fieldset id="usage">
-		<legend>Usage</legend>
+	</details>
+	<details id="usage" :open="open.usage" @toggle="setOpen('usage', $event.target.open)">
+		<summary>Usage</summary>
 		<table>
 			<thead>
 				<tr>
@@ -74,7 +74,7 @@
 				</tr>
 			</tbody>
 		</table>
-	</fieldset>
+	</details>
 	</section>
 	<section id="scales" :data-gamut-badges="gamutBadges">
 		<h2>Generated color scales</h2>

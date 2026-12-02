@@ -82,30 +82,44 @@ function resample (stops, count) {
 }
 
 /**
- * Move a stop to a new L, keeping the scale monotonic. If the stop is moved past
- * its neighbor, the stops on that side are pushed along with it and squeezed
+ * Move a stop to a new L, keeping the scale monotonic.
+ * Stops the user has set by hand are never moved, so the stop cannot go past them.
+ * If it's moved past a neighbor that has not been set by hand, the stops between it and
+ * the next hand-set stop (or the end of the range) are pushed along with it and squeezed
  * proportionally into the room that's left, preserving their relative spacing.
  * @param {number[]} stops L values in ascending order
  * @param {number} index Which stop to move
  * @param {number} l Its new L
+ * @param {boolean[]} touched Whether each stop has been set by hand
  * @returns {number[]} The new stops
  */
-function moveStop (stops, index, l) {
+function moveStop (stops, index, l, touched) {
 	let ret = [...stops];
-	let lower = stops[index - 1];
-	let upper = stops[index + 1];
+
+	// The closest hand-set stops on either side (if any) limit how far we can go
+	let before = touched.lastIndexOf(true, index - 1);
+	let after = touched.indexOf(true, index + 1);
+	let start = before === -1 ? 0 : before + 1;
+	let end = after === -1 ? stops.length : after;
+	let min = stops[before] ?? 0;
+	let max = stops[after] ?? 1;
+
+	l = clamp(min, l, max);
 	ret[index] = l;
 
+	let lower = stops[index - 1];
+	let upper = stops[index + 1];
+
 	if (l > upper) {
-		// Map [upper, 1] to [l, 1]
-		for (let i = index + 1; i < stops.length; i++) {
-			ret[i] = l + (stops[i] - upper) * (1 - l) / (1 - upper);
+		// Map [upper, max] to [l, max]
+		for (let i = index + 1; i < end; i++) {
+			ret[i] = l + (stops[i] - upper) * (max - l) / (max - upper);
 		}
 	}
 	else if (l < lower) {
-		// Map [0, lower] to [0, l]
-		for (let i = 0; i < index; i++) {
-			ret[i] = stops[i] * l / lower;
+		// Map [min, lower] to [min, l]
+		for (let i = start; i < index; i++) {
+			ret[i] = min + (stops[i] - min) * (l - min) / (lower - min);
 		}
 	}
 
@@ -143,7 +157,7 @@ function parseStops (value) {
  */
 function getCssVars (tints, usage) {
 	let cssVars = {};
-	let colors = Object.values(tints).map(color => color.display());
+	let colors = Object.values(tints).map(display);
 
 	for (let [i, level] of Object.keys(tints).entries()) {
 		cssVars["--color-" + level] = colors[i];
@@ -155,6 +169,35 @@ function getCssVars (tints, usage) {
 	}
 
 	return cssVars;
+}
+
+// Computing tints and serializing them is what makes dragging sliders slow, so both are cached.
+// Tints are cached per scale and L, so that moving one stop only recalculates that stop.
+const tintCache = {};
+const displayCache = new WeakMap();
+
+/** Cached version of `color.display()` */
+function display (color) {
+	let ret = displayCache.get(color);
+
+	if (ret === undefined) {
+		ret = color.display() + "";
+		displayCache.set(color, ret);
+	}
+
+	return ret;
+}
+
+/** Whether the panels in the sidebar are open is remembered across visits */
+const OPEN_KEY = "tints-open";
+
+function readOpen () {
+	try {
+		return JSON.parse(localStorage.getItem(OPEN_KEY)) ?? {};
+	}
+	catch {
+		return {};
+	}
 }
 
 function progress(n, min, max) {
@@ -338,6 +381,10 @@ globalThis.app = createApp({
 			stops: [...initialStops],
 			// Whether stops get "lighter" or "darker" as their number increases
 			increasing: initialStops[0] > initialStops.at(-1) ? "darker" : "lighter",
+			// Whether each stop has been set by hand. Those are never moved to make room for other stops.
+			touched: initialStops.map(() => false),
+			// Which panels are open
+			open: { stops: false, usage: false, ...readOpen() },
 			MIN_STOPS,
 			MAX_STOPS,
 			// Index of the stop explicitly picked for each role, as `{ role: { light, dark } }`.
@@ -367,7 +414,7 @@ globalThis.app = createApp({
 		},
 
 		isDefaultStops () {
-			return this.stops.join() === this.defaultStops.join();
+			return this.stops.join() === this.defaultStops.join() && !this.touched.includes(true);
 		},
 
 		/** Whether the stops between the first and last are evenly spaced. */
@@ -416,13 +463,35 @@ globalThis.app = createApp({
 
 			return Object.entries(scales).map(([id, scale]) => {
 				let tints = {};
-				let base = this.color.to(scale.space ?? DEFAULT_SPACE);
+				let base;
 
-				// Run getColor with this scale's live param values as `this`, so a param-driven
-				// scale can read them as `this.paramName`. Param-free scales ignore `this`.
+				// Reuse any tints already calculated for the same color, params and L
+				let color = this.color;
+				let params = JSON.stringify(this.paramValues[id]);
+				let cache = tintCache[id];
+				let cached = cache?.color === color && cache.params === params ? cache.tints : new Map();
+				let byL = new Map();
+
 				for (let [i, level] of this.levels.entries()) {
-					tints[level] = scale.getColor.call(this.paramValues[id], this.stops[i], base.clone());
+					let l = this.stops[i];
+					let tint = cached.get(l);
+
+					if (!tint) {
+						// Run getColor with this scale's live param values as `this`, so a param-driven
+						// scale can read them as `this.paramName`. Param-free scales ignore `this`.
+						base ??= color.to(scale.space ?? DEFAULT_SPACE);
+						tint = scale.getColor.call(this.paramValues[id], l, base.clone());
+
+						// Gamut-relative spaces like oklch-p3 are slow to convert from, which everything
+						// that displays the tint would have to do on every update, so do it once here
+						tint = tint.to(DEFAULT_SPACE);
+					}
+
+					byL.set(l, tint);
+					tints[level] = tint;
 				}
+
+				tintCache[id] = { color, params, tints: byL };
 
 				return { id, name: scale.name, tints, cssVars: getCssVars(tints, this.usageStops) };
 			});
@@ -518,6 +587,7 @@ globalThis.app = createApp({
 
 			let last = this.stops.length - 1;
 			this.stops = resample(this.stops, clamp(MIN_STOPS, count, MAX_STOPS));
+			this.touched = this.stops.map(() => false);
 
 			// Move any picked stops to the stop that is now at the same relative position
 			this.mapUsage(index => Math.round(index / last * (this.stops.length - 1)));
@@ -566,7 +636,7 @@ globalThis.app = createApp({
 
 		/**
 		 * Set the L of a stop from one of its inputs.
-		 * Moving it past a neighbor pushes the stops on that side along (see `moveStop()`).
+		 * Other stops may need to move to make room for it (see `moveStop()`).
 		 * @param {number} index
 		 * @param {HTMLInputElement} input
 		 */
@@ -577,19 +647,32 @@ globalThis.app = createApp({
 				return;
 			}
 
-			l = clamp(0, l, 1);
-			input.value = l;
-
 			if (dragStart?.index !== index) {
 				dragStart = { index, stops: [...this.stops] };
 			}
 
+			this.touched[index] = true;
+
 			// moveStop() expects ascending stops
 			let darker = this.increasing === "darker";
+			let last = this.stops.length - 1;
 			let stops = darker ? dragStart.stops.toReversed() : dragStart.stops;
-			let last = stops.length - 1;
-			stops = moveStop(stops, darker ? last - index : index, l);
-			this.stops = darker ? stops.reverse() : stops;
+			let touched = darker ? this.touched.toReversed() : this.touched;
+			stops = moveStop(stops, darker ? last - index : index, clamp(0, l, 1), touched);
+
+			if (darker) {
+				stops.reverse();
+			}
+
+			// Only assign what changed, so that only that gets recalculated
+			for (let [i, l] of stops.entries()) {
+				if (this.stops[i] !== l) {
+					this.stops[i] = l;
+				}
+			}
+
+			// It may have not been able to go as far as the input says
+			input.value = stops[index];
 		},
 
 		/** The slider was released (or a value was committed) */
@@ -601,6 +684,19 @@ globalThis.app = createApp({
 		distributeStops () {
 			dragStart = null;
 			this.stops = resample([this.stops[0], this.stops.at(-1)], this.stops.length);
+
+			// The stops in between are no longer where the user put them
+			this.touched.fill(false, 1, -1);
+		},
+
+		/** Remember whether a panel is open */
+		setOpen (panel, open) {
+			this.open[panel] = open;
+
+			try {
+				localStorage.setItem(OPEN_KEY, JSON.stringify(this.open));
+			}
+			catch {}
 		},
 
 		/**
@@ -621,6 +717,7 @@ globalThis.app = createApp({
 		resetStops () {
 			dragStart = null;
 			this.stops = [...this.defaultStops];
+			this.touched = this.stops.map(() => false);
 		},
 
 		toggleScale (id) {
@@ -660,6 +757,7 @@ globalThis.app = createApp({
 		increasing () {
 			dragStart = null;
 			this.stops.reverse();
+			this.touched.reverse();
 
 			// Any picked stops keep pointing to the same tint
 			this.mapUsage(index => this.stops.length - 1 - index);
