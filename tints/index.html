@@ -59,7 +59,8 @@
 				<tr v-for="(used, role) in usageStops" :key="role">
 					<th scope="row">{{ role }}</th>
 					<td v-for="(index, scheme) in used" :key="scheme">
-						<select :value="index" @change="setUsage(role, scheme, Number($event.target.value))" :aria-label="role + ' (' + scheme + ' mode)'">
+						<select :value="usage[role][scheme] ?? ''" @change="setUsage(role, scheme, $event.target.value)" :aria-label="role + ' (' + scheme + ' mode)'">
+							<option value="">Auto ({{ levels[autoUsageStops[role][scheme]] }})</option>
 							<option v-for="(level, i) in levels" :value="i">{{ level }}</option>
 						</select>
 					</td>

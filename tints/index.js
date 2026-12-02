@@ -23,15 +23,38 @@ const DEFAULT_STOPS = [0.2, 0.3, 0.38, 0.47, 0.56, 0.66, 0.76, 0.88, 0.97];
 const MIN_STOPS = 2;
 const MAX_STOPS = 20;
 
-// Which stop the callout uses for what, in light and dark mode.
-// Stored as a position along the scale, from 0 (darkest stop) to 1 (lightest stop),
-// so that it survives changing the number of stops or flipping their direction.
-const DEFAULT_USAGE = {
-	background: { light: 1, dark: 0 },
-	border: { light: 7 / 8, dark: 1 / 8 },
-	text: { light: 0, dark: 1 },
-	heading: { light: 3 / 8, dark: 5 / 8 },
+// What the callout uses tints for, and the L each use would ideally have in light and dark mode.
+// Unless a specific stop is picked for a role, it uses the stop whose L is closest to this.
+const USAGE_L = {
+	background: { light: 0.97, dark: 0.2 },
+	border: { light: 0.88, dark: 0.3 },
+	text: { light: 0.2, dark: 0.97 },
+	heading: { light: 0.47, dark: 0.66 },
 };
+
+/** URL param that holds the stop picked for a role, e.g. ?heading=70 or ?heading-dark=30 */
+function usageParam (role, scheme) {
+	return scheme === "dark" ? role + "-dark" : role;
+}
+
+/**
+ * The name of each stop, evenly spread over 0–100 (e.g. 10, 20, …, 90 for 9 stops).
+ * @param {number} count Number of stops
+ * @returns {number[]}
+ */
+function getLevels (count) {
+	return Array.from({ length: count }, (_, i) => Math.round(100 * (i + 1) / (count + 1)));
+}
+
+/**
+ * Index of the stop whose L is closest to a given L
+ * @param {number[]} stops
+ * @param {number} l
+ */
+function closestStop (stops, l) {
+	let distances = stops.map(stop => Math.abs(stop - l));
+	return distances.indexOf(Math.min(...distances));
+}
 
 function clamp (min, n, max) {
 	return Math.min(Math.max(n, min), max);
@@ -243,6 +266,17 @@ const initialColor = params.get("color") || "oklch(70% 0.16 205)";
 // Descending values (e.g. ?l=0.9,0.5,0.2) produce a scale that gets darker instead.
 const initialStops = parseStops(params.get("l")) ?? DEFAULT_STOPS;
 
+// Stops picked for specific uses, by stop name, e.g. ?heading=70&heading-dark=30
+// Uses without a param pick the stop closest to their default L.
+const initialUsage = Object.fromEntries(Object.keys(USAGE_L).map(role => [
+	role,
+	Object.fromEntries(["light", "dark"].map(scheme => {
+		let value = params.get(usageParam(role, scheme));
+		let index = value ? getLevels(initialStops.length).indexOf(Number(value)) : -1;
+		return [scheme, index > -1 ? index : null];
+	})),
+]));
+
 // Restrict the visible scales via ?scales=id1,id2 (e.g. for demos or sharing).
 // Unknown ids are ignored; the URL order also defines display order.
 let only = params.get("scales");
@@ -297,7 +331,9 @@ globalThis.app = createApp({
 			increasing: initialStops[0] > initialStops.at(-1) ? "darker" : "lighter",
 			MIN_STOPS,
 			MAX_STOPS,
-			usage: structuredClone(DEFAULT_USAGE),
+			// Index of the stop explicitly picked for each role, as `{ role: { light, dark } }`.
+			// `null` means automatic, i.e. the stop closest to the role's default L (see `USAGE_L`).
+			usage: initialUsage,
 			color: null,
 			darkMode: false,
 			// Maps each selected scale id to its weight (0–100). Weights always sum to 100.
@@ -309,13 +345,9 @@ globalThis.app = createApp({
 	},
 
 	computed: {
-		/**
-		 * The name of each stop, evenly spread over 0–100 (e.g. 10, 20, …, 90 for 9 stops).
-		 * Parallel to `stops`.
-		 */
+		/** The name of each stop. Parallel to `stops`. */
 		levels () {
-			let n = this.stops.length;
-			return this.stops.map((_, i) => Math.round(100 * (i + 1) / (n + 1)));
+			return getLevels(this.stops.length);
 		},
 
 		/** The default stops, in the current direction. */
@@ -334,26 +366,23 @@ globalThis.app = createApp({
 			return this.stops.every((l, i) => Math.abs(l - even[i]) < 0.002);
 		},
 
-		/**
-		 * The index of the stop each role uses, as `{ role: { light, dark } }`.
-		 */
-		usageStops () {
-			let last = this.stops.length - 1;
-			let darker = this.increasing === "darker";
-			let toIndex = position => {
-				// Round halves towards the middle of the scale, so that roles near
-				// the ends (e.g. border vs background) don't end up on the same stop
-				let x = position * last;
-				let index = x < last / 2 ? Math.floor(x + 0.5) : Math.ceil(x - 0.5);
-				return darker ? last - index : index;
-			};
+		/** Index of the stop each role uses by default: the closest to its default L. */
+		autoUsageStops () {
+			return Object.fromEntries(Object.entries(USAGE_L).map(([role, { light, dark }]) => [
+				role,
+				{ light: closestStop(this.stops, light), dark: closestStop(this.stops, dark) },
+			]));
+		},
 
-			return Object.fromEntries(
-				Object.entries(this.usage).map(([role, { light, dark }]) => [
-					role,
-					{ light: toIndex(light), dark: toIndex(dark) },
-				]),
-			);
+		/** Index of the stop each role actually uses: the one picked for it, if any, otherwise the default. */
+		usageStops () {
+			return Object.fromEntries(Object.entries(this.autoUsageStops).map(([role, auto]) => [
+				role,
+				{
+					light: this.usage[role].light ?? auto.light,
+					dark: this.usage[role].dark ?? auto.dark,
+				},
+			]));
 		},
 
 		/**
@@ -471,8 +500,51 @@ globalThis.app = createApp({
 				return;
 			}
 
+			let last = this.stops.length - 1;
 			this.stops = resample(this.stops, clamp(MIN_STOPS, count, MAX_STOPS));
+
+			// Move any picked stops to the stop that is now at the same relative position
+			this.mapUsage(index => Math.round(index / last * (this.stops.length - 1)));
 		},
+
+		/**
+		 * Update the stops explicitly picked for each role
+		 * @param {(index: number) => number} fn Maps the old stop index to the new one
+		 */
+		mapUsage (fn) {
+			for (let role in this.usage) {
+				for (let scheme in this.usage[role]) {
+					let index = this.usage[role][scheme];
+
+					if (index !== null) {
+						this.usage[role][scheme] = fn(index);
+					}
+				}
+			}
+		},
+
+		/** Reflect state in the URL so that refreshing or sharing keeps it. Only includes what was actually customized. */
+		updateURL: debounce(function () {
+			let params = new URLSearchParams(location.search);
+			let set = (name, value) => value === null ? params.delete(name) : params.set(name, value);
+
+			if (this.color) {
+				set("color", this.color.toString());
+			}
+
+			// The direction is not stored separately, the order of the stops implies it
+			set("l", this.stops.join() === DEFAULT_STOPS.join() ? null : this.stops.join(","));
+
+			for (let role in this.usage) {
+				for (let scheme in this.usage[role]) {
+					let index = this.usage[role][scheme];
+					set(usageParam(role, scheme), index === null ? null : this.levels[index]);
+				}
+			}
+
+			// Using replaceState so that e.g. dragging the picker doesn't spam history
+			history.replaceState(null, "", "?" + params);
+		}, 300),
 
 		/**
 		 * Set the L of a stop from one of its inputs.
@@ -514,14 +586,13 @@ globalThis.app = createApp({
 		},
 
 		/**
-		 * Use a different stop for a role.
+		 * Pick the stop to use for a role.
 		 * @param {string} role
 		 * @param {"light" | "dark"} scheme
-		 * @param {number} index Index of the stop
+		 * @param {string} value Index of the stop, or empty string to go back to the default
 		 */
-		setUsage (role, scheme, index) {
-			let position = index / (this.stops.length - 1);
-			this.usage[role][scheme] = this.increasing === "darker" ? 1 - position : position;
+		setUsage (role, scheme, value) {
+			this.usage[role][scheme] = value === "" ? null : Number(value);
 		},
 
 		resetStops () {
@@ -566,39 +637,31 @@ globalThis.app = createApp({
 		increasing () {
 			dragStart = null;
 			this.stops.reverse();
-		},
 
-		// Reflect custom stops in the URL (?l=…), dropping the param when they match the defaults.
-		stops: {
-			deep: true,
-			handler: debounce(function () {
-				let params = new URLSearchParams(location.search);
-
-				if (this.stops.join() === DEFAULT_STOPS.join()) {
-					params.delete("l");
-				}
-				else {
-					params.set("l", this.stops.join(","));
-				}
-
-				history.replaceState(null, "", "?" + params);
-			}, 300),
+			// Any picked stops keep pointing to the same tint
+			this.mapUsage(index => this.stops.length - 1 - index);
 		},
 
 		darkMode (value) {
 			document.documentElement.style.colorScheme = value ? "dark" : "";
 		},
 
-		// Reflect the current color in the URL (?color=…) so refreshing or sharing keeps it.
-		// Debounced and using replaceState so dragging the picker doesn't spam history.
-		color: debounce(color => {
-			if (!color) {
-				return;
-			}
+		color () {
+			this.updateURL();
+		},
 
-			let params = new URLSearchParams(location.search);
-			params.set("color", color.toString());
-			history.replaceState(null, "", "?" + params);
-		}, 300),
+		stops: {
+			deep: true,
+			handler () {
+				this.updateURL();
+			},
+		},
+
+		usage: {
+			deep: true,
+			handler () {
+				this.updateURL();
+			},
+		},
 	},
 }).mount(document.body);
