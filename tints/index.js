@@ -49,6 +49,41 @@ function resample (stops, count) {
 }
 
 /**
+ * Move a stop to a new L, keeping the scale monotonic. If the stop is moved past
+ * its neighbor, the stops on that side are pushed along with it and squeezed
+ * proportionally into the room that's left, preserving their relative spacing.
+ * @param {number[]} stops L values in ascending order
+ * @param {number} index Which stop to move
+ * @param {number} l Its new L
+ * @returns {number[]} The new stops
+ */
+function moveStop (stops, index, l) {
+	let ret = [...stops];
+	let lower = stops[index - 1];
+	let upper = stops[index + 1];
+	ret[index] = l;
+
+	if (l > upper) {
+		// Map [upper, 1] to [l, 1]
+		for (let i = index + 1; i < stops.length; i++) {
+			ret[i] = l + (stops[i] - upper) * (1 - l) / (1 - upper);
+		}
+	}
+	else if (l < lower) {
+		// Map [0, lower] to [0, l]
+		for (let i = 0; i < index; i++) {
+			ret[i] = stops[i] * l / lower;
+		}
+	}
+
+	return ret.map(l => Math.round(l * 1000) / 1000);
+}
+
+// The stops as they were when the current slider drag started.
+// Stops are recalculated from these on every move, so dragging back restores any pushed neighbors.
+let dragStart = null;
+
+/**
  * Parse the ?l= URL param: comma-separated L values (0–1), in stop order.
  * Whether they go up or down defines the direction of the scale.
  * Out of order values are sorted, since scales are always monotonic.
@@ -295,19 +330,11 @@ globalThis.app = createApp({
 		},
 
 		/**
-		 * The range each stop's L can move in: no further than its neighbors,
-		 * so that the scale stays monotonic. The ends are bounded by 0 and 1.
+		 * The L of the stops right before and after each stop, shown as ticks on its slider.
 		 * Parallel to `stops`.
 		 */
-		stopRanges () {
-			let darker = this.increasing === "darker";
-
-			return this.stops.map((_, i) => {
-				let prev = this.stops[i - 1];
-				let next = this.stops[i + 1];
-				let [min, max] = darker ? [next, prev] : [prev, next];
-				return { min: min ?? 0, max: max ?? 1 };
-			});
+		neighbors () {
+			return this.stops.map((_, i) => [this.stops[i - 1], this.stops[i + 1]].filter(l => l !== undefined));
 		},
 
 		scaleEntries () {
@@ -410,6 +437,8 @@ globalThis.app = createApp({
 
 		/** Change the number of stops, resampling the current L values to keep the curve's shape. */
 		setStopCount (count) {
+			dragStart = null;
+
 			if (!Number.isInteger(count)) {
 				// Empty or mid-edit input
 				return;
@@ -419,7 +448,8 @@ globalThis.app = createApp({
 		},
 
 		/**
-		 * Set the L of a stop from one of its inputs, keeping it between its neighbors.
+		 * Set the L of a stop from one of its inputs.
+		 * Moving it past a neighbor pushes the stops on that side along (see `moveStop()`).
 		 * @param {number} index
 		 * @param {HTMLInputElement} input
 		 */
@@ -430,16 +460,28 @@ globalThis.app = createApp({
 				return;
 			}
 
-			let { min, max } = this.stopRanges[index];
-			l = clamp(min, l, max);
-			this.stops[index] = l;
-
-			// If the stored value didn't change Vue won't re-render,
-			// so make sure the input doesn't go past the limit either
+			l = clamp(0, l, 1);
 			input.value = l;
+
+			if (dragStart?.index !== index) {
+				dragStart = { index, stops: [...this.stops] };
+			}
+
+			// moveStop() expects ascending stops
+			let darker = this.increasing === "darker";
+			let stops = darker ? dragStart.stops.toReversed() : dragStart.stops;
+			let last = stops.length - 1;
+			stops = moveStop(stops, darker ? last - index : index, l);
+			this.stops = darker ? stops.reverse() : stops;
+		},
+
+		/** The slider was released (or a value was committed) */
+		endDrag () {
+			dragStart = null;
 		},
 
 		resetStops () {
+			dragStart = null;
 			this.stops = [...this.defaultStops];
 		},
 
@@ -478,6 +520,7 @@ globalThis.app = createApp({
 	watch: {
 		// Flipping the direction flips the scale, so each stop number gets the L its mirror had
 		increasing () {
+			dragStart = null;
 			this.stops.reverse();
 		},
 
