@@ -24,11 +24,18 @@
 			</label>
 			<button type="button" :disabled="isDefaultStops" @click="resetStops">Reset</button>
 		</div>
+		<label>
+			Increasing →
+			<select v-model="increasing">
+				<option value="lighter">lighter</option>
+				<option value="darker">darker</option>
+			</select>
+		</label>
 		<ol class="stop-list" aria-label="Lightness of each stop">
 			<li v-for="(l, i) in stops" :key="i">
 				<label :for="'stop_' + i">{{ levels[i] }}</label>
-				<input type="range" :id="'stop_' + i" min="0" max="1" step="0.01" :value="l" @input="setStopL(i, $event.target.valueAsNumber)">
-				<input type="number" min="0" max="1" step="0.01" :value="l" @change="setStopL(i, $event.target.valueAsNumber)" :aria-label="'L of stop ' + levels[i]">
+				<input type="range" :id="'stop_' + i" min="0" max="1" step="0.01" :value="l" @input="setStopL(i, $event.target)">
+				<input type="number" :min="stopRanges[i].min" :max="stopRanges[i].max" step="0.01" :value="l" @change="setStopL(i, $event.target)" :aria-label="'L of stop ' + levels[i]">
 			</li>
 		</ol>
 	</fieldset>

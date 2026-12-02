@@ -17,7 +17,8 @@ const swatches = {
 };
 
 // Default target lightness (OKLCh L, 0–1) of each stop, darkest to lightest.
-// Both the number of stops and each stop's L can be customized in the UI or via ?l=…
+// The number of stops, each stop's L, and whether the scale runs dark → light or
+// light → dark can be customized in the UI or via ?l=…
 const DEFAULT_STOPS = [0.2, 0.3, 0.38, 0.47, 0.56, 0.66, 0.76, 0.88, 0.97];
 const MIN_STOPS = 2;
 const MAX_STOPS = 20;
@@ -48,27 +49,40 @@ function resample (stops, count) {
 }
 
 /**
- * Parse the ?l= URL param: comma-separated L values (0–1), darkest to lightest.
+ * Parse the ?l= URL param: comma-separated L values (0–1), in stop order.
+ * Whether they go up or down defines the direction of the scale.
+ * Out of order values are sorted, since scales are always monotonic.
  * @param {string | null} value
  * @returns {number[] | null} `null` if absent or invalid
  */
 function parseStops (value) {
 	let stops = value?.split(",").map(l => Number(l.trim() || NaN));
 	let valid = stops?.length >= MIN_STOPS && stops.length <= MAX_STOPS && stops.every(l => l >= 0 && l <= 1);
-	return valid ? stops : null;
+
+	if (!valid) {
+		return null;
+	}
+
+	let descending = stops[0] > stops.at(-1);
+	return stops.sort((a, b) => descending ? b - a : a - b);
 }
 
 /**
  * CSS variables for a scale: one `--color-{level}` per stop, plus aliases by role
  * that the callout uses, so that it works for any number of stops.
- * @param {Record<string, import("colorjs.io").default>} tints Keyed by level, darkest first
+ * @param {Record<string, import("colorjs.io").default>} tints Keyed by level
+ * @param {boolean} lightestFirst Whether the tints go from light to dark
  */
-function getCssVars (tints) {
+function getCssVars (tints, lightestFirst) {
 	let cssVars = {};
 	let colors = Object.values(tints).map(color => color.display());
 
 	for (let [i, level] of Object.keys(tints).entries()) {
 		cssVars["--color-" + level] = colors[i];
+	}
+
+	if (lightestFirst) {
+		colors.reverse();
 	}
 
 	let last = colors.length - 1;
@@ -193,7 +207,8 @@ const params = new URLSearchParams(location.search);
 // to the picker's default when absent. Any CSS color the picker understands works.
 const initialColor = params.get("color") || "oklch(70% 0.16 205)";
 
-// Customize the stops via ?l=0.2,0.5,0.9 (L of each stop, darkest to lightest).
+// Customize the stops via ?l=0.2,0.5,0.9 (L of each stop, in order).
+// Descending values (e.g. ?l=0.9,0.5,0.2) produce a scale that gets darker instead.
 const initialStops = parseStops(params.get("l")) ?? DEFAULT_STOPS;
 
 // Restrict the visible scales via ?scales=id1,id2 (e.g. for demos or sharing).
@@ -244,8 +259,10 @@ globalThis.app = createApp({
 				]),
 			),
 			initialColor,
-			// Target L (0–1) of each stop, darkest to lightest
+			// Target L (0–1) of each stop. Always monotonic, in the direction of `increasing`.
 			stops: [...initialStops],
+			// Whether stops get "lighter" or "darker" as their number increases
+			increasing: initialStops[0] > initialStops.at(-1) ? "darker" : "lighter",
 			MIN_STOPS,
 			MAX_STOPS,
 			color: null,
@@ -268,8 +285,29 @@ globalThis.app = createApp({
 			return this.stops.map((_, i) => Math.round(100 * (i + 1) / (n + 1)));
 		},
 
+		/** The default stops, in the current direction. */
+		defaultStops () {
+			return this.increasing === "darker" ? DEFAULT_STOPS.toReversed() : DEFAULT_STOPS;
+		},
+
 		isDefaultStops () {
-			return this.stops.join() === DEFAULT_STOPS.join();
+			return this.stops.join() === this.defaultStops.join();
+		},
+
+		/**
+		 * The range each stop's L can move in: no further than its neighbors,
+		 * so that the scale stays monotonic. The ends are bounded by 0 and 1.
+		 * Parallel to `stops`.
+		 */
+		stopRanges () {
+			let darker = this.increasing === "darker";
+
+			return this.stops.map((_, i) => {
+				let prev = this.stops[i - 1];
+				let next = this.stops[i + 1];
+				let [min, max] = darker ? [next, prev] : [prev, next];
+				return { min: min ?? 0, max: max ?? 1 };
+			});
 		},
 
 		scaleEntries () {
@@ -287,7 +325,7 @@ globalThis.app = createApp({
 					tints[level] = scale.getColor.call(this.paramValues[id], this.stops[i], base.clone());
 				}
 
-				return { id, name: scale.name, tints, cssVars: getCssVars(tints) };
+				return { id, name: scale.name, tints, cssVars: getCssVars(tints, this.increasing === "darker") };
 			});
 		},
 
@@ -348,7 +386,7 @@ globalThis.app = createApp({
 				? this.selectedScales.map(s => s.name).join(" + ")
 				: this.selectedScales.map(s => `${nw[s.id]}% ${s.name}`).join(" + ");
 
-			return { id: "combo", name, tints, cssVars: getCssVars(tints), isCombo: true };
+			return { id: "combo", name, tints, cssVars: getCssVars(tints, this.increasing === "darker"), isCombo: true };
 		},
 
 		/** All scale entries (individual + combo) for a single v-for loop. */
@@ -380,16 +418,29 @@ globalThis.app = createApp({
 			this.stops = resample(this.stops, clamp(MIN_STOPS, count, MAX_STOPS));
 		},
 
-		setStopL (index, l) {
+		/**
+		 * Set the L of a stop from one of its inputs, keeping it between its neighbors.
+		 * @param {number} index
+		 * @param {HTMLInputElement} input
+		 */
+		setStopL (index, input) {
+			let l = input.valueAsNumber;
+
 			if (Number.isNaN(l)) {
 				return;
 			}
 
-			this.stops[index] = clamp(0, l, 1);
+			let { min, max } = this.stopRanges[index];
+			l = clamp(min, l, max);
+			this.stops[index] = l;
+
+			// If the stored value didn't change Vue won't re-render,
+			// so make sure the input doesn't go past the limit either
+			input.value = l;
 		},
 
 		resetStops () {
-			this.stops = [...DEFAULT_STOPS];
+			this.stops = [...this.defaultStops];
 		},
 
 		toggleScale (id) {
@@ -425,13 +476,18 @@ globalThis.app = createApp({
 	},
 
 	watch: {
+		// Flipping the direction flips the scale, so each stop number gets the L its mirror had
+		increasing () {
+			this.stops.reverse();
+		},
+
 		// Reflect custom stops in the URL (?l=…), dropping the param when they match the defaults.
 		stops: {
 			deep: true,
 			handler: debounce(function () {
 				let params = new URLSearchParams(location.search);
 
-				if (this.isDefaultStops) {
+				if (this.stops.join() === DEFAULT_STOPS.join()) {
 					params.delete("l");
 				}
 				else {
