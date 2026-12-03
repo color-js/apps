@@ -10,13 +10,75 @@
 </head>
 <body>
 	<section id="params">
-	<label><input type="checkbox" switch v-model="darkMode"> Dark mode</label>
+	<div class="settings">
+		<label><input type="checkbox" switch v-model="darkMode"> Dark mode</label>
+		<label>
+			Gamut badges
+			<select v-model="gamutBadges">
+				<option v-for="(label, value) in GAMUT_BADGES" :value="value">{{ label }}</option>
+			</select>
+		</label>
+	</div>
 	<color-picker ref="input" id="input" space="oklch-p3" :color="initialColor" @colorchange="onColorChange"></color-picker>
 	<div class="swatches">
 		<button v-for="(value, name) in swatches" :key="name" :style="{ '--swatch': value }" :title="name" @click="pickSwatch(value)"></button>
 	</div>
+	<details id="stops" :open="open.stops" @toggle="setOpen('stops', $event.target.open)">
+		<summary>Stops <span class="state">{{ stopsSummary }}</span></summary>
+		<div class="stops-header">
+			<label>
+				Number of stops
+				<input type="number" :min="MIN_STOPS" :max="MAX_STOPS" step="1" :value="stops.length" @input="setStopCount($event.target.valueAsNumber)">
+			</label>
+			<span class="buttons">
+				<button type="button" :disabled="isEvenlyDistributed" @click="distributeStops" title="Space the stops between the first and last evenly">Distribute evenly</button>
+				<button type="button" :disabled="isDefaultStops" @click="resetStops">Reset</button>
+			</span>
+		</div>
+		<label>
+			Increasing →
+			<select v-model="increasing">
+				<option value="lighter">lighter</option>
+				<option value="darker">darker</option>
+			</select>
+		</label>
+		<ol class="stop-list" aria-label="Lightness of each stop">
+			<li v-for="(l, i) in stops" :key="i" :class="{ touched: touched[i] }">
+				<label :for="'stop_' + i">{{ levels[i] }}</label>
+				<input type="range" :id="'stop_' + i" :list="'stop_ticks_' + i" min="0" max="1" step="0.01" :value="l" @input="setStopL(i, $event.target)">
+				<datalist :id="'stop_ticks_' + i">
+					<option v-for="neighbor in neighbors[i]" :value="neighbor"></option>
+				</datalist>
+				<input type="number" min="0" max="1" step="0.01" :value="l" @change="setStopL(i, $event.target)" :aria-label="'L of stop ' + levels[i]">
+				<button type="button" class="clear" :class="{ unused: !touched[i] }" :disabled="!touched[i]" @click="clearStop(i)" title="Go back to working this stop out from the ones around it" :aria-label="'Stop setting stop ' + levels[i] + ' by hand'">×</button>
+			</li>
+		</ol>
+	</details>
+	<details id="usage" :open="open.usage" @toggle="setOpen('usage', $event.target.open)">
+		<summary>Usage <span class="state">{{ usageSummary }}</span></summary>
+		<table>
+			<thead>
+				<tr>
+					<td><button type="button" :disabled="isDefaultUsage" @click="resetUsage">Reset</button></td>
+					<th scope="col">Light</th>
+					<th scope="col">Dark</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr v-for="(used, role) in usageStops" :key="role">
+					<th scope="row">{{ role }}</th>
+					<td v-for="(index, scheme) in used" :key="scheme">
+						<select :value="index" :class="{ auto: usage[role][scheme] === null }" @change="setUsage(role, scheme, Number($event.target.value))" :aria-label="role + ' (' + scheme + ' mode)'" :title="usage[role][scheme] === null ? 'Closest stop to the default lightness for this' : null">
+							<option v-for="(level, i) in levels" :value="i">{{ level }}</option>
+						</select>
+						<button type="button" class="clear" :class="{ unused: usage[role][scheme] === null }" :disabled="usage[role][scheme] === null" @click="clearUsage(role, scheme)" title="Go back to the closest stop to the default lightness for this" :aria-label="'Stop picking the stop for ' + role + ' (' + scheme + ' mode)'">×</button>
+					</td>
+				</tr>
+			</tbody>
+		</table>
+	</details>
 	</section>
-	<section id="scales">
+	<section id="scales" :data-gamut-badges="gamutBadges">
 		<h2>Generated color scales</h2>
 		<article v-for="scale in allScales" :key="scale.id" class="scale" :class="{ combo: scale.isCombo }" :id="'scale_' + scale.id" :style="scale.cssVars">
 			<h3>
