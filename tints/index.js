@@ -82,53 +82,48 @@ function resample (stops, count) {
 }
 
 /**
- * Move a stop to a new L, keeping the scale monotonic.
- * Stops the user has set by hand are never moved, so the stop cannot go past them.
- * If it's moved past a neighbor that has not been set by hand, the stops between it and
- * the next hand-set stop (or the end of the range) are pushed along with it and squeezed
- * proportionally into the room that's left, preserving their relative spacing.
- * @param {number[]} stops L values in ascending order
- * @param {number} index Which stop to move
- * @param {number} l Its new L
+ * Work out the L of every stop from the ones that were set by hand.
+ * Stops that were not are placed between the closest hand-set stops on either side,
+ * keeping the same relative spacing they have in `baseline`.
+ * The first and last stop use their baseline L unless set by hand
+ * (or unless a hand-set stop has gone past it, in which case they move along with it).
+ * @param {number[]} baseline The L of each stop if none were set by hand. Must be monotonic.
+ * @param {number[]} stops The current L of each stop. Only used for those set by hand.
  * @param {boolean[]} touched Whether each stop has been set by hand
  * @returns {number[]} The new stops
  */
-function moveStop (stops, index, l, touched) {
-	let ret = [...stops];
+function interpolateStops (baseline, stops, touched) {
+	let last = stops.length - 1;
+	let ret = stops.map((l, i) => touched[i] ? l : null);
 
-	// The closest hand-set stops on either side (if any) limit how far we can go
-	let before = touched.lastIndexOf(true, index - 1);
-	let after = touched.indexOf(true, index + 1);
-	let start = before === -1 ? 0 : before + 1;
-	let end = after === -1 ? stops.length : after;
-	let min = stops[before] ?? 0;
-	let max = stops[after] ?? 1;
+	// Hand-set stops closest to each end
+	let first = stops[touched.indexOf(true)] ?? baseline[0];
+	let final = stops[touched.lastIndexOf(true)] ?? baseline[last];
+	let ascending = baseline[0] <= baseline[last];
+	let [toStart, toEnd] = ascending ? [Math.min, Math.max] : [Math.max, Math.min];
+	ret[0] ??= toStart(baseline[0], first);
+	ret[last] ??= toEnd(baseline[last], final);
 
-	l = clamp(min, l, max);
-	ret[index] = l;
+	// Fill the gaps between stops whose L we know
+	let a = 0;
 
-	let lower = stops[index - 1];
-	let upper = stops[index + 1];
-
-	if (l > upper) {
-		// Map [upper, max] to [l, max]
-		for (let i = index + 1; i < end; i++) {
-			ret[i] = l + (stops[i] - upper) * (max - l) / (max - upper);
+	for (let b = 1; b <= last; b++) {
+		if (ret[b] === null) {
+			continue;
 		}
-	}
-	else if (l < lower) {
-		// Map [min, lower] to [min, l]
-		for (let i = start; i < index; i++) {
-			ret[i] = min + (stops[i] - min) * (l - min) / (lower - min);
+
+		let range = baseline[b] - baseline[a];
+
+		for (let i = a + 1; i < b; i++) {
+			let progress = range === 0 ? 0 : (baseline[i] - baseline[a]) / range;
+			ret[i] = ret[a] + progress * (ret[b] - ret[a]);
 		}
+
+		a = b;
 	}
 
 	return ret.map(l => Math.round(l * 1000) / 1000);
 }
-
-// The stops as they were when the current slider drag started.
-// Stops are recalculated from these on every move, so dragging back restores any pushed neighbors.
-let dragStart = null;
 
 /**
  * Parse the ?l= URL param: comma-separated L values (0–1), in stop order.
@@ -381,8 +376,11 @@ globalThis.app = createApp({
 			stops: [...initialStops],
 			// Whether stops get "lighter" or "darker" as their number increases
 			increasing: initialStops[0] > initialStops.at(-1) ? "darker" : "lighter",
-			// Whether each stop has been set by hand. Those are never moved to make room for other stops.
+			// Whether each stop has been set by hand. The rest are interpolated between those.
 			touched: initialStops.map(() => false),
+			// The L each stop has when none are set by hand, which defines how stops
+			// that are not set by hand are spaced (see `interpolateStops()`)
+			baseline: [...initialStops],
 			// Which panels are open
 			open: { stops: false, usage: false, ...readOpen() },
 			MIN_STOPS,
@@ -415,6 +413,26 @@ globalThis.app = createApp({
 
 		isDefaultStops () {
 			return this.stops.join() === this.defaultStops.join() && !this.touched.includes(true);
+		},
+
+		/** What the stops are like, in a few words. Shown when their panel is closed. */
+		stopsSummary () {
+			let direction = this.increasing === "darker" ? "lighter → darker" : "darker → lighter";
+			let ret = `${this.stops.length} stops, ${direction}, ${this.stops[0]} to ${this.stops.at(-1)}`;
+
+			if (this.touched.includes(true)) {
+				let values = this.stops.map((l, i) => `${this.levels[i]}: ${l}`).filter((_, i) => this.touched[i]);
+				ret += `, set by hand: ${values.join(", ")}`;
+			}
+
+			return ret;
+		},
+
+		/** Which stop is used for what, in a few words. Shown when the panel is closed. */
+		usageSummary () {
+			return Object.entries(this.usageStops)
+				.map(([role, { light, dark }]) => `${role} ${this.levels[light]}/${this.levels[dark]}`)
+				.join(", ");
 		},
 
 		/** Whether the stops between the first and last are evenly spaced. */
@@ -578,8 +596,6 @@ globalThis.app = createApp({
 
 		/** Change the number of stops, resampling the current L values to keep the curve's shape. */
 		setStopCount (count) {
-			dragStart = null;
-
 			if (!Number.isInteger(count)) {
 				// Empty or mid-edit input
 				return;
@@ -587,6 +603,7 @@ globalThis.app = createApp({
 
 			let last = this.stops.length - 1;
 			this.stops = resample(this.stops, clamp(MIN_STOPS, count, MAX_STOPS));
+			this.baseline = [...this.stops];
 			this.touched = this.stops.map(() => false);
 
 			// Move any picked stops to the stop that is now at the same relative position
@@ -636,7 +653,7 @@ globalThis.app = createApp({
 
 		/**
 		 * Set the L of a stop from one of its inputs.
-		 * Other stops may need to move to make room for it (see `moveStop()`).
+		 * It can't go past other stops set by hand. Stops that are not are interpolated around it.
 		 * @param {number} index
 		 * @param {HTMLInputElement} input
 		 */
@@ -647,22 +664,28 @@ globalThis.app = createApp({
 				return;
 			}
 
-			if (dragStart?.index !== index) {
-				dragStart = { index, stops: [...this.stops] };
-			}
+			let before = this.stops[this.touched.lastIndexOf(true, index - 1)];
+			let after = this.stops[this.touched.indexOf(true, index + 1)];
+			let [min, max] = this.increasing === "darker" ? [after, before] : [before, after];
+			l = clamp(min ?? 0, l, max ?? 1);
 
 			this.touched[index] = true;
+			this.stops[index] = l;
+			this.interpolateStops();
 
-			// moveStop() expects ascending stops
-			let darker = this.increasing === "darker";
-			let last = this.stops.length - 1;
-			let stops = darker ? dragStart.stops.toReversed() : dragStart.stops;
-			let touched = darker ? this.touched.toReversed() : this.touched;
-			stops = moveStop(stops, darker ? last - index : index, clamp(0, l, 1), touched);
+			// It may have not been able to go as far as the input says
+			input.value = l;
+		},
 
-			if (darker) {
-				stops.reverse();
-			}
+		/** A stop is no longer set by hand, so it goes back to being interpolated. */
+		clearStop (index) {
+			this.touched[index] = false;
+			this.interpolateStops();
+		},
+
+		/** Recalculate the stops that are not set by hand */
+		interpolateStops () {
+			let stops = interpolateStops(this.baseline, this.stops, this.touched);
 
 			// Only assign what changed, so that only that gets recalculated
 			for (let [i, l] of stops.entries()) {
@@ -670,23 +693,15 @@ globalThis.app = createApp({
 					this.stops[i] = l;
 				}
 			}
-
-			// It may have not been able to go as far as the input says
-			input.value = stops[index];
-		},
-
-		/** The slider was released (or a value was committed) */
-		endDrag () {
-			dragStart = null;
 		},
 
 		/** Space the stops between the first and last evenly. */
 		distributeStops () {
-			dragStart = null;
-			this.stops = resample([this.stops[0], this.stops.at(-1)], this.stops.length);
+			this.baseline = resample([this.stops[0], this.stops.at(-1)], this.stops.length);
 
 			// The stops in between are no longer where the user put them
 			this.touched.fill(false, 1, -1);
+			this.interpolateStops();
 		},
 
 		/** Remember whether a panel is open */
@@ -709,14 +724,19 @@ globalThis.app = createApp({
 			this.usage[role][scheme] = index;
 		},
 
+		/** Go back to using the closest stop to the role's default L. */
+		clearUsage (role, scheme) {
+			this.usage[role][scheme] = null;
+		},
+
 		/** Go back to using the closest stop to each role's default L. */
 		resetUsage () {
 			this.mapUsage(() => null);
 		},
 
 		resetStops () {
-			dragStart = null;
 			this.stops = [...this.defaultStops];
+			this.baseline = [...this.stops];
 			this.touched = this.stops.map(() => false);
 		},
 
@@ -755,8 +775,8 @@ globalThis.app = createApp({
 	watch: {
 		// Flipping the direction flips the scale, so each stop number gets the L its mirror had
 		increasing () {
-			dragStart = null;
 			this.stops.reverse();
+			this.baseline.reverse();
 			this.touched.reverse();
 
 			// Any picked stops keep pointing to the same tint

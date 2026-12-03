@@ -87,6 +87,37 @@ body {
 		cursor: pointer;
 	}
 
+	/* Current state, in a few words */
+	.state {
+		margin-inline-start: 0.5em;
+		font-size: 0.8em;
+		font-weight: normal;
+		color: GrayText;
+	}
+
+	&[open] .state {
+		display: none;
+	}
+
+	/* Go back to automatic */
+	.clear {
+		padding: 0 0.3em;
+		border: none;
+		background: none;
+		font: inherit;
+		line-height: 1;
+		color: GrayText;
+		cursor: pointer;
+
+		&:hover {
+			color: inherit;
+		}
+
+		&.unused {
+			visibility: hidden;
+		}
+	}
+
 	&[open] summary {
 		margin-block-end: 0.6em;
 	}
@@ -116,9 +147,9 @@ body {
 	select {
 		font: inherit;
 
-		/* Not explicitly picked, just the closest stop to the default L */
-		&.auto:not(:focus, :hover) {
-			opacity: 0.5;
+		/* Explicitly picked, rather than just the closest stop to the default L */
+		&:not(.auto) {
+			font-weight: bold;
 		}
 	}
 }
@@ -139,8 +170,8 @@ body {
 
 .stop-list {
 	display: grid;
-	grid-template-columns: auto 1fr auto;
-	gap: 0.3em 0.6em;
+	grid-template-columns: auto 1fr auto auto;
+	gap: 0.3em 0.4em;
 	align-items: center;
 	margin: 0.8em 0 0;
 	padding: 0;
@@ -160,7 +191,11 @@ body {
 		color: GrayText;
 	}
 
-	/* Stops set by hand, which stay put when other stops move */
+	/* Stops that are not set by hand are worked out from those that are */
+	li:not(.touched) input[type="range"] {
+		accent-color: gray;
+	}
+
 	.touched label {
 		color: inherit;
 		font-weight: bold;

@@ -24,7 +24,7 @@
 		<button v-for="(value, name) in swatches" :key="name" :style="{ '--swatch': value }" :title="name" @click="pickSwatch(value)"></button>
 	</div>
 	<details id="stops" :open="open.stops" @toggle="setOpen('stops', $event.target.open)">
-		<summary>Stops</summary>
+		<summary>Stops <span class="state">{{ stopsSummary }}</span></summary>
 		<div class="stops-header">
 			<label>
 				Number of stops
@@ -45,16 +45,17 @@
 		<ol class="stop-list" aria-label="Lightness of each stop">
 			<li v-for="(l, i) in stops" :key="i" :class="{ touched: touched[i] }">
 				<label :for="'stop_' + i">{{ levels[i] }}</label>
-				<input type="range" :id="'stop_' + i" :list="'stop_ticks_' + i" min="0" max="1" step="0.01" :value="l" @input="setStopL(i, $event.target)" @change="endDrag">
+				<input type="range" :id="'stop_' + i" :list="'stop_ticks_' + i" min="0" max="1" step="0.01" :value="l" @input="setStopL(i, $event.target)">
 				<datalist :id="'stop_ticks_' + i">
 					<option v-for="neighbor in neighbors[i]" :value="neighbor"></option>
 				</datalist>
-				<input type="number" min="0" max="1" step="0.01" :value="l" @change="setStopL(i, $event.target); endDrag()" :aria-label="'L of stop ' + levels[i]">
+				<input type="number" min="0" max="1" step="0.01" :value="l" @change="setStopL(i, $event.target)" :aria-label="'L of stop ' + levels[i]">
+				<button type="button" class="clear" :class="{ unused: !touched[i] }" :disabled="!touched[i]" @click="clearStop(i)" title="Go back to working this stop out from the ones around it" :aria-label="'Stop setting stop ' + levels[i] + ' by hand'">×</button>
 			</li>
 		</ol>
 	</details>
 	<details id="usage" :open="open.usage" @toggle="setOpen('usage', $event.target.open)">
-		<summary>Usage</summary>
+		<summary>Usage <span class="state">{{ usageSummary }}</span></summary>
 		<table>
 			<thead>
 				<tr>
@@ -70,6 +71,7 @@
 						<select :value="index" :class="{ auto: usage[role][scheme] === null }" @change="setUsage(role, scheme, Number($event.target.value))" :aria-label="role + ' (' + scheme + ' mode)'" :title="usage[role][scheme] === null ? 'Closest stop to the default lightness for this' : null">
 							<option v-for="(level, i) in levels" :value="i">{{ level }}</option>
 						</select>
+						<button type="button" class="clear" :class="{ unused: usage[role][scheme] === null }" :disabled="usage[role][scheme] === null" @click="clearUsage(role, scheme)" title="Go back to the closest stop to the default lightness for this" :aria-label="'Stop picking the stop for ' + role + ' (' + scheme + ' mode)'">×</button>
 					</td>
 				</tr>
 			</tbody>
