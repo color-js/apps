@@ -70,29 +70,13 @@ const scaleDefs = {
 	},
 	mapped: {
 		name: "Gamut mapped (sRGB)",
-		getColor: (level, color) => {
-			let l = color.get("l");
-			let targetL = L[level];
-			color.set("l", L[level]);
-			if (targetL <= l + 0.01 && targetL >= l - 0.01) {
-				return color;
-			}
-
-			return color.toGamut({ space: "srgb", method: "oklch.c" });
-		},
+		// Always map: toGamut() is a no-op for in-gamut colors, so a tint near the
+		// base color's L stays unchanged unless the base itself is out of gamut.
+		getColor: (level, color) => color.set("l", L[level]).toGamut({ space: "srgb", method: "oklch.c" }),
 	},
 	mapped_p3: {
 		name: "Gamut mapped (P3)",
-		getColor: (level, color) => {
-			let l = color.get("l");
-			let targetL = L[level];
-			color.set("l", L[level]);
-			if (targetL <= l + 0.01 && targetL >= l - 0.01) {
-				return color;
-			}
-
-			return color.toGamut({ space: "p3", method: "oklch.c" });
-		},
+		getColor: (level, color) => color.set("l", L[level]).toGamut({ space: "p3", method: "oklch.c" }),
 	},
 	oklchp3: {
 		name: "Using (oklch-P3)",
