@@ -291,7 +291,34 @@ const scaleDefs = {
 			return color.mix(mixWith, mixAmount);
 		},
 	},
+	hsl: {
+		name: "HSL",
+		// Keep the HSL hue and saturation and only change the HSL lightness.
+		// HSL lightness is not perceptual, so we look for the one that gives the L we want.
+		space: "hsl",
+		getColor: (targetL, color) => {
+			// HSL can only describe sRGB colors
+			color = color.toGamut({ space: "srgb" });
 
+			// OKLCH L always increases with HSL lightness, so we can do a binary search
+			let min = 0;
+			let max = 100;
+
+			for (let i = 0; i < 20; i++) {
+				let l = (min + max) / 2;
+				color.set("l", l);
+
+				if (color.get("oklch.l") < targetL) {
+					min = l;
+				}
+				else {
+					max = l;
+				}
+			}
+
+			return color;
+		},
+	},
 };
 
 const params = new URLSearchParams(location.search);
