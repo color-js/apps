@@ -40,6 +40,24 @@ body {
 
 
 
+.settings {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 0.4em 1em;
+	margin-block-end: 0.5em;
+}
+
+/* Gamut badges are already hidden for colors within sRGB */
+[data-gamut-badges="none"] color-scale::part(gamut) {
+	display: none;
+}
+
+[data-gamut-badges="beyond-p3"] color-scale::part(gamut) {
+	/* --gamut-level is 0 for sRGB, 1 for P3, and higher for anything beyond that */
+	opacity: clamp(0, var(--gamut-level) - 1, 1);
+}
+
 .swatches {
 	display: flex;
 	flex-wrap: wrap;
@@ -57,18 +75,150 @@ body {
 	}
 }
 
-.callout {
-	background: light-dark(var(--color-90), var(--color-10));
-	border: 1px solid light-dark(var(--color-80), var(--color-20));
+#stops,
+#usage {
+	margin-block: 1em;
+	border: 1px solid light-dark(hsl(0 0% 0% / 0.2), hsl(0 0% 100% / 0.3));
 	border-radius: 0.25em;
-	color: light-dark(var(--color-10), var(--color-90));
+	padding: 0.4em 0.8em;
+
+	summary {
+		font-weight: bold;
+		cursor: pointer;
+	}
+
+	/* Current state, in a few words */
+	.state {
+		margin-inline-start: 0.5em;
+		font-size: 0.8em;
+		font-weight: normal;
+		color: GrayText;
+	}
+
+	&[open] .state {
+		display: none;
+	}
+
+	/* Go back to automatic */
+	.clear {
+		padding: 0 0.3em;
+		border: none;
+		background: none;
+		font: inherit;
+		line-height: 1;
+		color: GrayText;
+		cursor: pointer;
+
+		&:hover {
+			color: inherit;
+		}
+
+		&.unused {
+			visibility: hidden;
+		}
+	}
+
+	&[open] summary {
+		margin-block-end: 0.6em;
+	}
+
+	input[type="number"] {
+		inline-size: 4.5em;
+		font: inherit;
+	}
+}
+
+#usage {
+	th {
+		font-weight: normal;
+		text-align: start;
+		padding-inline-end: 1em;
+	}
+
+	thead th {
+		font-size: 0.85em;
+		color: GrayText;
+	}
+
+	tbody th {
+		text-transform: capitalize;
+	}
+
+	select {
+		font: inherit;
+
+		/* Explicitly picked, rather than just the closest stop to the default L */
+		&:not(.auto) {
+			font-weight: bold;
+		}
+	}
+}
+
+.stops-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 0.4em 1em;
+	margin-block-end: 0.4em;
+
+	.buttons {
+		display: flex;
+		gap: 0.4em;
+	}
+}
+
+.stop-list {
+	display: grid;
+	grid-template-columns: auto 1fr auto auto;
+	gap: 0.3em 0.4em;
+	align-items: center;
+	margin: 0.8em 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 0.85em;
+	font-variant-numeric: tabular-nums;
+
+	li {
+		display: grid;
+		grid-template-columns: subgrid;
+		grid-column: 1 / -1;
+		align-items: center;
+	}
+
+	label {
+		text-align: end;
+		color: GrayText;
+	}
+
+	/* Stops that are not set by hand are worked out from those that are */
+	li:not(.touched) input[type="range"] {
+		accent-color: gray;
+	}
+
+	.touched label {
+		color: inherit;
+		font-weight: bold;
+	}
+
+	input[type="range"] {
+		min-inline-size: 0;
+		margin: 0;
+	}
+}
+
+.callout {
+	background: light-dark(var(--color-background), var(--color-background-dark));
+	border: 1px solid light-dark(var(--color-border), var(--color-border-dark));
+	border-radius: 0.25em;
+	color: light-dark(var(--color-text), var(--color-text-dark));
 	padding: .5em .8em 1em;
 
 	.h2 {
 		font-weight: bold;
 		font-size: 1.25em;
 		margin-bottom: 0.5em;
-		color: light-dark(var(--color-40), var(--color-60));
+		color: light-dark(var(--color-heading), var(--color-heading-dark));
 	}
 
 	p {
