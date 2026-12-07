@@ -691,7 +691,9 @@ globalThis.app = createApp({
 				return;
 			}
 
-			let before = this.stops[this.touched.lastIndexOf(true, index - 1)];
+			// Closest hand-set stops on either side, if any
+			// (not lastIndexOf(true, index - 1): a negative index counts from the end)
+			let before = this.stops[this.touched.slice(0, index).lastIndexOf(true)];
 			let after = this.stops[this.touched.indexOf(true, index + 1)];
 			let [min, max] = this.increasing === "darker" ? [after, before] : [before, after];
 			l = clamp(min ?? 0, l, max ?? 1);
